@@ -1,0 +1,53 @@
+name: Демо
+description: Роль для демо-доступа — чтение и создание без удаления
+permissions:
+  processors:
+    ВзвеситьТовар: [run]
+    ВыгрузкаВExcel: [run]
+    ДемоФотоНоменклатуры: [run]
+    ЗаполнитьОчередьОбмена: [run]
+    ЗаполнитьТестовуюБазу: [run]
+    ЗаполнитьПоЗаказуПоставщику: [run]
+    ИмпортНоменклатуры: [run]
+    ОбменСУзлом: [run]
+    ПересчитатьСебестоимость: [run]
+    ПересчётЦен: [run]
+    ПечатьЧека: [run]
+    ПроверитьМинимальныеОстатки: [run]
+    СинхронизацияКонтрагентов: [run]
+    УведомленияПродажи: [run]
+  catalogs:
+    Контрагент: [read, write]
+    Номенклатура: [read, write]
+    Склад: [read, write]
+    Организация: [read, write]
+    ЕдиницаИзмерения: [read, write]
+    СтавкаНДС: [read, write]
+    МестоХранения: [read, write]
+    ПодключаемоеОборудование: [read, write]
+    ЗаявкаНаОбработку: [read, write]
+  documents:
+    ПоступлениеТоваров: [read, write, post, unpost]
+    РеализацияТоваров: [read, write, post, unpost]
+    ПеремещениеТоваров: [read, write, post, unpost]
+    СписаниеТоваров: [read, write, post, unpost]
+    ОприходованиеТоваров: [read, write, post, unpost]
+    Инвентаризация: [read, write, post, unpost]
+    ЗаказПокупателя: [read, write, post, unpost]
+    ЗаказПоставщику: [read, write, post, unpost]
+    ВозвратОтПокупателя: [read, write, post, unpost]
+  registers:
+    Взаиморасчеты: [read]
+    ОстаткиТоваров: [read]
+    ПартииТоваров: [read]
+    РезервыТоваров: [read]
+    ТоварыВПути: [read]
+    ВаловаяПрибыль: [read]
+  inforegs:
+    ЦеныНоменклатуры: [read, write]
+  reports:
+    РеализацииЗаПериод: [run]
+    ОстаткиТоваров: [run]
+    ДвиженияТоваров: [run]
+    Взаиморасчеты: [run]
+    ВаловаяПрибыль: [run]

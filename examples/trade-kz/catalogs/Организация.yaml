@@ -1,0 +1,21 @@
+name: Организация
+title: Организация
+fields:
+  - name: Наименование
+    type: string
+  - name: БИН
+    title: БИН/ИИН
+    type: string
+  - name: ЮридическийАдрес
+    type: string
+  - name: Телефон
+    type: string
+  - name: Банк
+    type: string
+  - name: ИИК
+    title: ИИК (IBAN)
+    type: string
+  - name: БИК
+    type: string
+  - name: КБе
+    type: string
