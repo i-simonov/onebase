@@ -47,5 +47,3 @@ tableparts:
         type: number
       - name: Сумма
         type: number
-      - name: Себестоимость
-        type: number
