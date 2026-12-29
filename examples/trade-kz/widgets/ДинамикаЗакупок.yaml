@@ -3,7 +3,7 @@ type: chart
 title: Закупки за 30 дней
 chart_kind: line
 params:
-  Начало: "{{today|-30d}}"
+  Начало: "{{today|minus_days:30}}"
 query: |
   ВЫБРАТЬ period КАК Дата, СУММА(Сумма) КАК Сумма
   ИЗ РегистрНакопления.Взаиморасчеты

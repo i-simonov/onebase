@@ -3,7 +3,7 @@ type: chart
 title: Продажи по месяцам
 chart_kind: bar
 params:
-  Начало: "{{today|-180d}}"
+  Начало: "{{today|minus_days:180}}"
 query: |
   ВЫБРАТЬ Дата, CAST(СУММА(Сумма) AS INTEGER) КАК Сумма
   ИЗ Документ.РеализацияТоваров
