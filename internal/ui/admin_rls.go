@@ -223,7 +223,7 @@ func rlsDSLPathRows() []rlsDSLPathRow {
 		{Path: "Новый Запрос", Mode: "user", Detail: "read sources получают SQL row filters; forbidden sources отклоняются"},
 		{Path: "РегистрыНакопления", Mode: "user", Detail: "Остатки/Движения фильтруются row policy"},
 		{Path: "ЗначениеРеквизитаОбъекта", Mode: "user", Detail: "ссылка сначала проверяется на read; скрытые ссылки не раскрывают display name"},
-		{Path: "OnWrite / OnPost", Mode: "trusted", Detail: "server-code исполняется с текущим пользователем, но без row filters"},
+		{Path: "OnWrite / OnPost / AfterWrite", Mode: "trusted", Detail: "server-code исполняется с текущим пользователем, но без row filters"},
 		{Path: "Серверные события форм", Mode: "trusted", Detail: "ПередЗаписью/ПриЗаписи/ПослеЗаписи/ПриЧтенииНаСервере работают как trusted server-code"},
 	}
 }

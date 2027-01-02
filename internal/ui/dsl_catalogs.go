@@ -41,8 +41,14 @@ func (s *Server) newEntityService(hooks *webhook.Dispatcher) *entityservice.Serv
 		MakeThis: func(ctx context.Context, ctxSrc interpreter.CtxSource, obj *runtime.Object, e *metadata.Entity) interpreter.This {
 			this := s.newFormObjectThisLive(ctx, ctxSrc, obj, e, nil, false)
 			this.xdtoState = hookXDTOStateFromContext(ctx, obj)
+			if entityservice.IsAfterWriteObject(ctx, obj) {
+				this.markWritten(ctx)
+			}
 			return this
 		},
+		// «ПослеЗаписи» — серверный код конфигурации, как OnWrite/OnPost в
+		// матрице путей DSL (/ui/admin/rls): права роли его не ограничивают.
+		ServerCodeContext: trustedDSLContext,
 		// Регистрация записи в планах обмена (план 86): exchange принимает
 		// конкретный *storage.DB, а сервис знает только порт Storage, поэтому
 		// вызов попадает в него швом — симметрично удалению ниже.
