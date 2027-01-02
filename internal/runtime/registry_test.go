@@ -26,6 +26,20 @@ func TestGetProcedureResolvesOnUnpostAlias(t *testing.T) {
 	}
 }
 
+func TestGetProcedureResolvesAfterWriteAlias(t *testing.T) {
+	for _, name := range []string{"ПослеЗаписи", "AfterWrite"} {
+		prog, err := parser.New(lexer.New("Процедура "+name+"()\nКонецПроцедуры", "object.os")).ParseProgram()
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := NewRegistry()
+		r.Load(LoadOptions{Programs: map[string]*ast.Program{"Товар": prog}})
+		if r.GetProcedure("Товар", "AfterWrite") == nil {
+			t.Errorf("событие AfterWrite не нашло процедуру %s", name)
+		}
+	}
+}
+
 // Legacy YAML-форма СРАЗУ конвертируется в макет v2 при обращении к реестру:
 // PrintFormRef.Decl несёт результат ConvertLegacy (план 64, этап 4).
 func TestGetAllPrintForms_LegacyConvertedToDecl(t *testing.T) {

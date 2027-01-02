@@ -30,3 +30,19 @@ func HookObjectState(ctx context.Context, obj *runtime.Object) (isNew bool, assi
 	}
 	return false, nil
 }
+
+// inheritHookObjectState переносит происхождение записываемого объекта на его
+// перечитанный снимок: значения те же, и политика их выгрузки не должна
+// зависеть от того, каким из двух хуков они прочитаны.
+func inheritHookObjectState(ctx context.Context, snapshot, written *runtime.Object) context.Context {
+	if written == nil {
+		return ctx
+	}
+	isNew, assigned := HookObjectState(ctx, written)
+	if assigned == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, hookObjectStateKey{}, &hookObjectState{
+		object: snapshot, isNew: isNew, assigned: assigned,
+	})
+}

@@ -1093,6 +1093,13 @@ func (w *docWriter) writeInContextForAction(ctx context.Context, posting bool) e
 			return err
 		}
 	}
+	// При проведении запись — только промежуточный шаг, «ПослеЗаписи» завершит
+	// всю операцию в postInContextAfterAccess.
+	if !posting {
+		if err := w.runAfterWrite(ctx); err != nil {
+			return err
+		}
+	}
 	version, err := w.s.store.EntityVersion(ctx, w.entity.Name, w.obj.ID)
 	if err != nil {
 		return err
@@ -1250,15 +1257,41 @@ func (w *docWriter) postInContextAfterAccess(ctx context.Context, hasPrelude, pr
 	if err := exchange.RegisterOnSave(ctx, w.s.store, w.s.reg.ExchangePlans(), w.entity, w.obj.ID, false); err != nil {
 		return err
 	}
+	if err := w.runAfterWrite(ctx); err != nil {
+		return err
+	}
 	version, err := w.s.store.EntityVersion(ctx, w.entity.Name, w.obj.ID)
 	if err != nil {
 		return err
 	}
+	// Версия записи уже запомнена, но «ПослеЗаписи» вправе записать документ ещё
+	// раз. Без этого следующая запись того же объекта упала бы на расхождении.
+	previousVersion := w.expectedVersion
+	w.expectedVersion = &version
+	storage.DeferUntilTxRollback(ctx, func() { w.expectedVersion = previousVersion })
 	entityservice.NotifySaveObserver(ctx, w.entity, entityservice.SaveResult{ID: w.obj.ID, Version: version})
 	// Живой список (план 87): «проведён» после успешного проведения из DSL.
 	w.s.publishDocChange(ctx, w.entity, w.obj.ID, "проведён", before)
 	// Веб-хук document.post (план 29).
 	w.s.dispatchDocWebhook(ctx, "document.post", w.entity, w.obj.ID, w.obj.Fields)
+	return nil
+}
+
+// runAfterWrite исполняет «ПослеЗаписи» модуля объекта тем же кодом, что и
+// entityservice.Save: документ из DSL пишется своим путём, но событие у всех
+// дверей записи одно.
+func (w *docWriter) runAfterWrite(ctx context.Context) error {
+	ctx = context.WithValue(ctx, hookXDTOOriginKey{}, hookXDTOOrigin{
+		entity: w.entity.Name, id: w.obj.ID, state: w.hookXDTOState(),
+	})
+	result, err := w.s.entityService().AfterWrite(ctx, w.entity, w.obj.ID, w.obj)
+	w.appendHookMessages(result.DSLMessages)
+	if err != nil {
+		return err
+	}
+	if result.DSLError != "" {
+		return fmt.Errorf("%s", result.DSLError)
+	}
 	return nil
 }
 

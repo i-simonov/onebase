@@ -81,6 +81,9 @@ type formObjectThis struct {
 	// writeBlocked prevents a form write lifecycle handler from recursively
 	// saving the same object and then letting the outer Save persist it again.
 	writeBlocked bool
+	// snapshot — объект передан обработчику «ПослеЗаписи»: он уже записан, и
+	// Записать() из собственного обработчика вызвало бы его же по кругу.
+	snapshot bool
 }
 
 // runtimeObject exposes identity for Заполнить; unsaved fields stay in the form.
@@ -89,6 +92,34 @@ func (f *formObjectThis) runtimeObject() *runtime.Object {
 		return nil
 	}
 	return f.obj
+}
+
+// markWritten превращает объект в снимок для «ПослеЗаписи». Собственная ссылка и
+// родитель — не реквизиты, обогащение шапки их не касается: без представления
+// Строка(ЭтотОбъект.Ссылка) и ЭтотОбъект.Родитель.Наименование молча отвечали бы
+// пустой строкой, хотя объект уже в базе.
+func (f *formObjectThis) markWritten(ctx context.Context) {
+	f.snapshot = true
+	if ref, ok := f.obj.Get("Ссылка").(*interpreter.Ref); ok {
+		named := *ref
+		named.Name = f.obj.String()
+		f.obj.Set("Ссылка", &named)
+		f.obj.Set("Reference", &named)
+	}
+	if f.srv == nil || f.srv.store == nil || f.srv.reg == nil || !f.entity.Hierarchical || entityField(f.entity, "Родитель") != nil {
+		return
+	}
+	if ref, ok := f.obj.Get("Родитель").(*interpreter.Ref); ok {
+		parent := f.srv.refFromValue(ctx, f.entity.Name, ref)
+		f.obj.Set("Родитель", parent)
+		f.obj.Set("Parent", parent)
+	}
+}
+
+// isParentRefName — имя стандартного реквизита «Родитель» иерархического
+// справочника.
+func isParentRefName(name string) bool {
+	return strings.EqualFold(name, "Родитель") || strings.EqualFold(name, "Parent")
 }
 
 // liveCtx — контекст с открытой DSL-транзакцией, если она есть.
@@ -189,6 +220,9 @@ func (f *formObjectThis) CallMethod(method string, args []any) any {
 	case "записать", "write":
 		if f.writeBlocked {
 			interpreter.RaiseUserError("Записать недоступно внутри обработчика записи формы")
+		}
+		if f.snapshot {
+			interpreter.RaiseUserError("Записать(" + f.entity.Name + ") недоступно в ПослеЗаписи: объект уже записан, а повторная запись снова вызвала бы этот обработчик. Меняйте реквизиты в ПриЗаписи")
 		}
 		if err := f.write(); err != nil {
 			message := err.Error()
@@ -391,6 +425,9 @@ func (f *formObjectThis) Get(name string) any {
 	}
 	if ref, ok := v.(*interpreter.Ref); ok && f.refResolver != nil {
 		if f.entity != nil && (strings.EqualFold(name, "Ссылка") || strings.EqualFold(name, "Reference")) {
+			return f.refResolver.bindRefToContext(ref, f.entity.Name)
+		}
+		if f.snapshot && f.entity != nil && f.entity.Hierarchical && isParentRefName(name) {
 			return f.refResolver.bindRefToContext(ref, f.entity.Name)
 		}
 		// Ссылочный реквизит формы (save:false): его нет в entity.Fields, поэтому

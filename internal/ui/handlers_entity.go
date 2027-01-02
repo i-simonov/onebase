@@ -2079,7 +2079,18 @@ func (s *Server) postDocument(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		// Регистрация изменения в планах обмена (план 86) — в той же транзакции.
-		return exchange.RegisterOnSave(ctx, s.store, s.reg.ExchangePlans(), entity, id, false)
+		if err := exchange.RegisterOnSave(ctx, s.store, s.reg.ExchangePlans(), entity, id, false); err != nil {
+			return err
+		}
+		after, err := s.entityService().AfterWrite(ctx, entity, id, obj)
+		if err != nil {
+			return err
+		}
+		if after.DSLError != "" {
+			hookErrMsg = after.DSLError
+			return errPostingHookFailed
+		}
+		return nil
 	}); err != nil {
 		if errors.Is(err, storage.ErrInfoRegOwnershipConflict) {
 			http.Redirect(w, r, docURL+"?posting_error="+url.QueryEscape(s.errText(r, err)), http.StatusSeeOther)
@@ -2114,8 +2125,14 @@ var errPostingHookFailed = errors.New("posting hook failed")
 // пометки проведение НЕ возвращает. Весь переход, точный version token и
 // отложенные уведомления объединены WithTxScope: открытая DSL-транзакция
 // переиспользуется, а автономный HTTP/DSL-вызов получает собственную.
+//
+// Пометка — запись объекта: «ПослеЗаписи» выполняется и на ней (один раз, вместе
+// со снятым проведением), а его отказ отменяет пометку.
 func (s *Server) markForDeletion(ctx context.Context, entity *metadata.Entity, id uuid.UUID, mark bool) error {
+	lockCollector := runtime.NewLockCollectorIn(ctx)
+	defer lockCollector.ReleaseAll()
 	return s.store.WithTxScope(ctx, func(txCtx context.Context) error {
+		txCtx = runtime.ContextWithLockCollector(txCtx, lockCollector)
 		if mark && entity.Posting {
 			// Строка регистратора берётся ДО чтения posted и до clearMovements:
 			// порядок «строка регистратора → локи итогов» здесь тот же, что у
@@ -2135,7 +2152,7 @@ func (s *Server) markForDeletion(ctx context.Context, entity *metadata.Entity, i
 				// Пометка проведённого документа снимает проведение так же, как
 				// «Отменить проведение», — с ОбработкаУдаленияПроведения, как в 1С.
 				// Отказ обработчика отменяет и пометку.
-				res, err := s.entityService().Unpost(txCtx, entity, id)
+				res, err := s.entityService().UnpostForDeletionMark(txCtx, entity, id)
 				if err != nil {
 					return err
 				}
@@ -2147,6 +2164,19 @@ func (s *Server) markForDeletion(ctx context.Context, entity *metadata.Entity, i
 		if err := s.store.MarkForDeletion(txCtx, entity.Name, id, mark); err != nil {
 			return err
 		}
+		// Регистрация изменения для планов обмена (план 86): пометка/снятие пометки
+		// на удаление — изменение объекта, распространяем его узлам-получателям.
+		if err := exchange.RegisterOnSave(txCtx, s.store, s.reg.ExchangePlans(), entity, id, mark); err != nil {
+			return err
+		}
+		after, err := s.entityService().AfterWrite(txCtx, entity, id, nil)
+		if err != nil {
+			return err
+		}
+		appendDSLMessages(txCtx, after.DSLMessages)
+		if after.DSLError != "" {
+			return &markRefusedError{message: after.DSLError}
+		}
 		// Read and publish the token in the same transaction as the mutation.
 		// A post-commit SELECT could observe an unrelated writer and turn its
 		// version into authority for this stale lifecycle.
@@ -2155,11 +2185,6 @@ func (s *Server) markForDeletion(ctx context.Context, entity *metadata.Entity, i
 			return err
 		}
 		entityservice.NotifySaveObserver(txCtx, entity, entityservice.SaveResult{ID: id, Version: version})
-		// Регистрация изменения для планов обмена (план 86): пометка/снятие пометки
-		// на удаление — изменение объекта, распространяем его узлам-получателям.
-		if err := exchange.RegisterOnSave(txCtx, s.store, s.reg.ExchangePlans(), entity, id, mark); err != nil {
-			return err
-		}
 		// Живой список (план 87): пометка меняет вид строки (зачёркивание) → список
 		// перечитывается. Смены владельца нет, before не нужен.
 		s.publishDocChange(txCtx, entity, id, "записан", nil)
@@ -2167,11 +2192,23 @@ func (s *Server) markForDeletion(ctx context.Context, entity *metadata.Entity, i
 	})
 }
 
-// markRefusedError — ОбработкаУдаленияПроведения отказала в снятии проведения
-// при пометке на удаление: документ остаётся проведённым и непомеченным.
+// markRefusedError — обработчик модуля отказал в пометке на удаление или в её
+// снятии: ОбработкаУдаленияПроведения либо «ПослеЗаписи». Объект остаётся в
+// прежнем состоянии.
 type markRefusedError struct{ message string }
 
 func (e *markRefusedError) Error() string { return e.message }
+
+// markError отвечает на неудачную пометку: отказ обработчика — 409 с его
+// текстом, остальное — сбой сервера.
+func (s *Server) markError(w http.ResponseWriter, r *http.Request, err error) {
+	var refused *markRefusedError
+	if errors.As(err, &refused) {
+		http.Error(w, s.errText(r, errors.New(refused.message)), http.StatusConflict)
+		return
+	}
+	s.serverError(w, r, err)
+}
 
 // unpostDocument clears movements, sets posted=false and runs
 // ОбработкаУдаленияПроведения in the same transaction.
@@ -2357,7 +2394,7 @@ func (s *Server) deleteRecord(w http.ResponseWriter, r *http.Request) {
 		if err := s.store.WithTx(r.Context(), func(ctx context.Context) error {
 			return s.markForDeletion(ctx, entity, id, false)
 		}); err != nil {
-			s.serverError(w, r, err)
+			s.markError(w, r, err)
 			return
 		}
 		http.Redirect(w, r, listURL(entity), http.StatusSeeOther)
@@ -2370,13 +2407,7 @@ func (s *Server) deleteRecord(w http.ResponseWriter, r *http.Request) {
 		if err := s.store.WithTx(r.Context(), func(ctx context.Context) error {
 			return s.markForDeletion(ctx, entity, id, true)
 		}); err != nil {
-			var refused *markRefusedError
-			if errors.As(err, &refused) {
-				// Обработчик отменил снятие проведения — документ на месте.
-				http.Error(w, s.errText(r, errors.New(refused.message)), http.StatusConflict)
-				return
-			}
-			s.serverError(w, r, err)
+			s.markError(w, r, err)
 			return
 		}
 		http.Redirect(w, r, listURL(entity), http.StatusSeeOther)

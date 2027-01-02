@@ -1272,6 +1272,7 @@ func collectLintPrograms(dir string, proj *project.Project) []lintProgram {
 		case entities[low] != nil:
 			add(name, "DSL объект", prog, rootNames(
 				"OnWrite", "ПриЗаписи",
+				"AfterWrite", "ПослеЗаписи",
 				"OnPost", "ОбработкаПроведения",
 				"OnUnpost", "ОбработкаУдаленияПроведения",
 				"OnFill", "ОбработкаЗаполнения",

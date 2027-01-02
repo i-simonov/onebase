@@ -87,6 +87,14 @@ type Service struct {
 	// передаёт живой контекст DSL-транзакции объектным методам.
 	MakeThis func(ctx context.Context, ctxSrc interpreter.CtxSource, obj *runtime.Object, entity *metadata.Entity) interpreter.This
 
+	// ServerCodeContext помечает контекст «ПослеЗаписи» как серверный код
+	// конфигурации: обработчик видит текущего пользователя, но ограничения его
+	// роли на чтение и запись не действуют. Событие вызывается из шести дверей
+	// записи, и права у него обязаны быть одни — иначе регистрация изменения
+	// проходила бы у администратора и срывала запись менеджеру. Реализация живёт
+	// в ui-слое вместе с самой проверкой прав. nil — контекст остаётся прежним.
+	ServerCodeContext func(ctx context.Context) context.Context
+
 	// RegisterExchangeSave регистрирует запись объекта в планах обмена
 	// (план 86); deletion=true приходит из пути пометки на удаление.
 	// Шов симметричен RegisterExchangeDelete: exchange принимает конкретный
@@ -713,6 +721,12 @@ func (s *Service) Save(ctx context.Context, req SaveRequest) (SaveResult, error)
 				storage.DeferUntilTxRollback(txCtx, func() { obj.Posted = wasPosted })
 			}
 		}
+		// Последний шаг операции: всё записано, транзакция ещё открыта. Версия
+		// читается после него — обработчик вправе записать этот же объект ещё
+		// раз, и наружу должна уйти версия, оставшаяся в базе.
+		if err := s.runAfterWriteHook(txCtx, req.Entity, req.ID, obj, &msgs, lockCollector); err != nil {
+			return err
+		}
 		// Read the authoritative token before this transaction/savepoint is
 		// released. In particular an existing write with ExpectedVersion=nil
 		// cannot derive it as 1: Upsert increments whatever version was durable.
@@ -1010,7 +1024,7 @@ func (s *Service) deleteInTx(
 	// Объект читается ОДИН раз, до удаления, и отдаётся обоим хукам:
 	// «ПослеУдаления» иначе увидел бы пустоту и не смог бы ни записать в
 	// журнал, ни убрать связанные данные.
-	obj, err := s.deleteHookObject(txCtx, entity, id)
+	obj, err := s.storedHookObject(txCtx, entity, id, "удаление")
 	if err != nil {
 		return err
 	}
@@ -1107,6 +1121,20 @@ func (s *Service) runDeleteHook(
 	if obj == nil {
 		return nil // объекта уже нет — звать хук не о чем
 	}
+	return s.runStoredObjectHook(txCtx, entity, obj, proc, messages, lockCollector)
+}
+
+// runStoredObjectHook исполняет хук над объектом, прочитанным из базы: оба хука
+// удаления и «ПослеЗаписи». Присваивания обработчика остаются в этом объекте и
+// в базу не попадают.
+func (s *Service) runStoredObjectHook(
+	txCtx context.Context,
+	entity *metadata.Entity,
+	obj *runtime.Object,
+	proc *ast.ProcedureDecl,
+	messages *[]string,
+	lockCollector *runtime.LockCollector,
+) error {
 	hookCtx, cancelHook := s.hookExecutionContext(runtime.ContextWithLockCollector(txCtx, lockCollector))
 	defer cancelHook()
 	if s.PrepareHook != nil {
@@ -1119,12 +1147,13 @@ func (s *Service) runDeleteHook(
 			}
 		}
 	}
-	// Коллектор движений детач-ный: при удалении писать движения некуда, и
-	// молча проглотить их было бы тем же дефектом, что чинили в #743.
+	// Коллектор движений детач-ный: при удалении и после записи писать
+	// движения некуда, и молча проглотить их было бы тем же дефектом, что
+	// чинили в #743.
 	var vars map[string]any
 	var txState *interpreter.TxState
 	if s.BuildVars != nil {
-		vars, txState = s.BuildVars(hookCtx, runtime.NewMovementsCollector(entity.Name, id), messages)
+		vars, txState = s.BuildVars(hookCtx, runtime.NewMovementsCollector(entity.Name, obj.ID), messages)
 	}
 	defer interpreter.RollbackTxExecution(txState)
 	var thisVal interpreter.This = obj
@@ -1138,9 +1167,10 @@ func (s *Service) runDeleteHook(
 	return s.Store.AdvisoryXactLock(txCtx, lockCollector.Keys())
 }
 
-// deleteHookObject читает удаляемый объект вместе с табличными частями.
-// Возвращает (nil, nil), если записи уже нет.
-func (s *Service) deleteHookObject(txCtx context.Context, entity *metadata.Entity, id uuid.UUID) (*runtime.Object, error) {
+// storedHookObject читает объект вместе с табличными частями для хука, которому
+// нужно состояние из базы: удаление и «ПослеЗаписи» (operation называет, какой
+// из них, в тексте сбоя). Возвращает (nil, nil), если записи уже нет.
+func (s *Service) storedHookObject(txCtx context.Context, entity *metadata.Entity, id uuid.UUID, operation string) (*runtime.Object, error) {
 	fields, err := s.Store.GetByID(txCtx, entity.Name, id, entity)
 	if errors.Is(err, sql.ErrNoRows) {
 		// Записи уже нет: для «ПослеУдаления» это норма (объект только что
@@ -1149,7 +1179,7 @@ func (s *Service) deleteHookObject(txCtx context.Context, entity *metadata.Entit
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("удаление %s: чтение объекта: %w", entity.Name, err)
+		return nil, fmt.Errorf("%s %s: чтение объекта: %w", operation, entity.Name, err)
 	}
 	if fields == nil {
 		return nil, nil
@@ -1158,7 +1188,7 @@ func (s *Service) deleteHookObject(txCtx context.Context, entity *metadata.Entit
 	for _, tp := range entity.TableParts {
 		rows, err := s.Store.GetTablePartRows(txCtx, entity.Name, tp.Name, id, tp)
 		if err != nil {
-			return nil, fmt.Errorf("удаление %s: чтение ТЧ %s: %w", entity.Name, tp.Name, err)
+			return nil, fmt.Errorf("%s %s: чтение ТЧ %s: %w", operation, entity.Name, tp.Name, err)
 		}
 		tpRows[tp.Name] = rows
 	}
@@ -1176,8 +1206,20 @@ func (s *Service) deleteHookObject(txCtx context.Context, entity *metadata.Entit
 // posted=false and then runs OnUnpost/ОбработкаУдаленияПроведения. The hook is
 // deliberately executed after the storage changes but inside the same
 // transaction, so it observes the unposted state and any hook error restores
-// both the posted flag and the removed movements.
+// both the posted flag and the removed movements. «ПослеЗаписи» завершает
+// операцию в той же транзакции.
 func (s *Service) Unpost(ctx context.Context, entity *metadata.Entity, id uuid.UUID) (SaveResult, error) {
+	return s.unpost(ctx, entity, id, true)
+}
+
+// UnpostForDeletionMark снимает проведение как часть пометки на удаление. Это
+// одна операция, поэтому «ПослеЗаписи» здесь не вызывается: пометка выполнит
+// его сама, когда запишет и снятое проведение, и саму пометку.
+func (s *Service) UnpostForDeletionMark(ctx context.Context, entity *metadata.Entity, id uuid.UUID) (SaveResult, error) {
+	return s.unpost(ctx, entity, id, false)
+}
+
+func (s *Service) unpost(ctx context.Context, entity *metadata.Entity, id uuid.UUID, afterWrite bool) (SaveResult, error) {
 	result := SaveResult{
 		ID:        id,
 		Movements: runtime.NewMovementsCollector(entity.Name, id),
@@ -1188,6 +1230,11 @@ func (s *Service) Unpost(ctx context.Context, entity *metadata.Entity, id uuid.U
 	err := s.Store.WithTxScope(ctx, func(txCtx context.Context) error {
 		if err := s.unpostInTx(txCtx, entity, id, result.Movements, &result.DSLMessages, lockCollector); err != nil {
 			return err
+		}
+		if afterWrite {
+			if err := s.runAfterWriteHook(txCtx, entity, id, nil, &result.DSLMessages, lockCollector); err != nil {
+				return err
+			}
 		}
 		version, err := s.Store.EntityVersion(txCtx, entity.Name, id)
 		if err != nil {
