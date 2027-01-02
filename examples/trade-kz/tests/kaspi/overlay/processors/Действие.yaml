@@ -1,0 +1,4 @@
+name: Действие
+title: Только для проверки обмена
+params:
+  - {name: Что, type: string}

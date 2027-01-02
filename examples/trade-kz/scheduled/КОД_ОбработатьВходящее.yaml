@@ -1,0 +1,7 @@
+name: КОД_ОбработатьВходящее
+title: Обработать входящее сообщение
+schedule: "@every 24h"
+processor: КОД_ОбработатьВходящее
+enabled: false
+on_error: continue
+timeout: 120

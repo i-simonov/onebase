@@ -1,0 +1,23 @@
+name: Каспи_Настройки
+title: Настройки Kaspi
+dimensions:
+  - name: Узел
+    type: string
+resources:
+  - name: Организация
+    type: reference:Организация
+  - name: Покупатель
+    type: reference:Контрагент
+  - name: ТипЦены
+    type: string
+  - name: ГлубинаДней
+    type: number
+  - name: Компания
+    type: string
+  - name: КодПродавца
+    title: merchantid
+    type: string
+  - name: КлючПрайса
+    type: string
+  - name: БрендПоУмолчанию
+    type: string

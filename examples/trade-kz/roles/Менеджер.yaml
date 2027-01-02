@@ -25,6 +25,9 @@ permissions:
     РеализацияТоваров: [read, write, post, unpost]
     ПеремещениеТоваров: [read, write, post, unpost]
     ЗаказПокупателя: [read, write, post, unpost]
+  # Отметка «заказ изменён» для обмена; узлы и журналы обмена роли не видны.
+  inforegs:
+    КОД_Изменения: [read, write]
   registers:
     ОстаткиТоваров: [read]
     РезервыТоваров: [read]

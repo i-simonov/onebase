@@ -1,0 +1,7 @@
+name: КОД_ПоставитьВОчередь
+title: Поставить необработанное в очередь
+schedule: "@every 10s"
+processor: КОД_ПоставитьВОчередь
+enabled: false
+on_error: continue
+timeout: 120
