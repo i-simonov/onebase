@@ -51,7 +51,10 @@ func TestAfterWriteEvent_REST(t *testing.T) {
 		}
 		reg := runtime.NewRegistry()
 		reg.Load(runtime.LoadOptions{Entities: entities, Programs: map[string]*ast.Program{
-			doc.Name:   mustParseProgram(t, module(`ЭтотОбъект.Номер + "/" + ЭтотОбъект.Ввод + "/" + ?(ЭтотОбъект.Проведен, "проведен", "черновик") + "/строк " + ЭтотОбъект.Товары.Количество()`)),
+			doc.Name: mustParseProgram(t, module(`ЭтотОбъект.Номер + "/" + ЭтотОбъект.Ввод + "/" + ?(ЭтотОбъект.Проведен, "проведен", "черновик") + "/строк " + ЭтотОбъект.Товары.Количество() + ?(ЭтотОбъект.БылПроведен = Истина, "/был проведен", "")`)+`
+Процедура ОбработкаУдаленияПроведения()
+ ЭтотОбъект.БылПроведен = Истина;
+КонецПроцедуры`),
 			goods.Name: mustParseProgram(t, module(`ЭтотОбъект.Наименование + "/" + ЭтотОбъект.Ввод`)),
 		}})
 		interp := interpreter.New()
@@ -79,7 +82,8 @@ func TestAfterWriteEvent_REST(t *testing.T) {
 			{"v2: частичная запись документа", "PUT", "/api/v2/document/Заказ/{id}", partial, doc, false, "7/стало/черновик/строк 1"},
 			{"v2: частичная запись справочника", "PUT", "/api/v2/catalog/Товар/{id}", partial, goods, false, "чай/стало"},
 			{"v2: провести", "POST", "/api/v2/document/Заказ/{id}/post", partial, doc, false, "7/стало/проведен/строк 1"},
-			{"v2: отменить проведение", "POST", "/api/v2/document/Заказ/{id}/unpost", "", doc, true, "7/было/черновик/строк 1"},
+			{"v2: частичная запись проведённого", "PUT", "/api/v2/document/Заказ/{id}", partial, doc, true, "7/стало/черновик/строк 1/был проведен"},
+			{"v2: отменить проведение", "POST", "/api/v2/document/Заказ/{id}/unpost", "", doc, true, "7/было/черновик/строк 1/был проведен"},
 		} {
 			for _, refuse := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/отказ=%v", test.name, refuse), func(t *testing.T) {

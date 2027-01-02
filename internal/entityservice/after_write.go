@@ -62,9 +62,10 @@ type AfterWriteResult struct {
 }
 
 // AfterWrite исполняет «ПослеЗаписи» объекта, уже записанного в транзакции
-// txCtx. written — объект в том виде, в каком его передали в запись; nil, если
-// операция обошлась без него (пометка на удаление).
-func (s *Service) AfterWrite(txCtx context.Context, entity *metadata.Entity, id uuid.UUID, written *runtime.Object) (AfterWriteResult, error) {
+// txCtx. hookObjects — ЭтотОбъект остальных обработчиков этой операции в порядке
+// их вызова; nil пропускается. От них обработчик получает значения, которых нет
+// в базе (см. carryUndeclaredFields).
+func (s *Service) AfterWrite(txCtx context.Context, entity *metadata.Entity, id uuid.UUID, hookObjects ...*runtime.Object) (AfterWriteResult, error) {
 	var result AfterWriteResult
 	if s.Reg == nil || s.Reg.GetProcedure(entity.Name, "AfterWrite") == nil {
 		return result, nil
@@ -77,7 +78,7 @@ func (s *Service) AfterWrite(txCtx context.Context, entity *metadata.Entity, id 
 		locks = runtime.NewLockCollectorIn(txCtx)
 		defer locks.ReleaseAll()
 	}
-	if err := s.runAfterWriteHook(txCtx, entity, id, written, &result.DSLMessages, locks); err != nil {
+	if err := s.runAfterWriteHook(txCtx, entity, id, &result.DSLMessages, locks, hookObjects...); err != nil {
 		var hookErr *hookRunError
 		if errors.As(err, &hookErr) {
 			result.DSLError = interpreter.FormatUserError(hookErr.err)
@@ -92,9 +93,9 @@ func (s *Service) runAfterWriteHook(
 	txCtx context.Context,
 	entity *metadata.Entity,
 	id uuid.UUID,
-	written *runtime.Object,
 	messages *[]string,
 	locks *runtime.LockCollector,
+	hookObjects ...*runtime.Object,
 ) error {
 	proc := s.Reg.GetProcedure(entity.Name, "AfterWrite")
 	if proc == nil {
@@ -114,11 +115,13 @@ func (s *Service) runAfterWriteHook(
 		return nil // обработчик записи сам удалил объект — звать не о чем
 	}
 	setStandardAttributes(entity, obj)
-	carryUndeclaredFields(obj, written)
+	carryUndeclaredFields(obj, hookObjects)
 
 	ctx := context.WithValue(txCtx, afterWriteDepthKey{}, depth+1)
 	ctx = context.WithValue(ctx, afterWriteObjectKey{}, obj)
-	ctx = inheritHookObjectState(ctx, obj, written)
+	for _, hookObject := range hookObjects {
+		ctx = inheritHookObjectState(ctx, obj, hookObject)
+	}
 	if s.ServerCodeContext != nil {
 		ctx = s.ServerCodeContext(ctx)
 	}
@@ -172,23 +175,27 @@ func hasDeclaredField(entity *metadata.Entity, name string) bool {
 	return false
 }
 
-// carryUndeclaredFields переносит в снимок значения, которых нет в метаданных:
-// модуль кладёт их на объект перед записью или в ПриЗаписи, чтобы передать
-// обработчику обстоятельства операции («загружено обменом», прежнее значение
-// реквизита). В базе их нет, поэтому перечитанный объект их бы потерял. Всё, что
-// в базе есть, берётся из неё: присваивание стандартному реквизиту состояние
-// объекта не меняет.
-func carryUndeclaredFields(obj, written *runtime.Object) {
-	if written == nil {
-		return
-	}
+// carryUndeclaredFields переносит в снимок значения, которых нет в метаданных.
+// Их кладут на объект перед записью и в остальных обработчиках операции, чтобы
+// передать обстоятельства: «загружено обменом», прежнее значение реквизита,
+// «документ был проведён». В базе их нет, поэтому перечитанный объект их бы
+// потерял, а при отмене проведения и пометке прежнее состояние больше узнать
+// неоткуда: ПриЗаписи там не вызывается. Одно имя в нескольких обработчиках —
+// остаётся последнее присваивание. Всё, что в базе есть, берётся из неё:
+// присваивание стандартному реквизиту состояние объекта не меняет.
+func carryUndeclaredFields(obj *runtime.Object, hookObjects []*runtime.Object) {
 	stored := make(map[string]struct{}, len(obj.Fields))
 	for key := range obj.Fields {
 		stored[strings.ToLower(key)] = struct{}{}
 	}
-	for key, value := range written.Fields {
-		if _, ok := stored[strings.ToLower(key)]; !ok {
-			obj.Fields[key] = value
+	for _, hookObject := range hookObjects {
+		if hookObject == nil {
+			continue
+		}
+		for key, value := range hookObject.Fields {
+			if _, ok := stored[strings.ToLower(key)]; !ok {
+				obj.Set(key, value)
+			}
 		}
 	}
 }

@@ -699,6 +699,7 @@ func (s *Service) Save(ctx context.Context, req SaveRequest) (SaveResult, error)
 		if err := s.registerExchange(txCtx, req.Entity, req.ID, false); err != nil {
 			return err
 		}
+		var unposted *runtime.Object
 		if req.Entity.Posting {
 			if isPosting {
 				if err := s.Store.SetPosted(txCtx, req.Entity.Name, req.ID, true); err != nil {
@@ -714,7 +715,8 @@ func (s *Service) Save(ctx context.Context, req SaveRequest) (SaveResult, error)
 				// OnUnpost в той же транзакции.
 				unpostMovements := runtime.NewMovementsCollector(req.Entity.Name, req.ID)
 				SetPeriodFromFields(unpostMovements, req.Entity, obj.Fields)
-				if err := s.unpostInTx(txCtx, req.Entity, req.ID, unpostMovements, &msgs, lockCollector); err != nil {
+				var err error
+				if unposted, err = s.unpostInTx(txCtx, req.Entity, req.ID, unpostMovements, &msgs, lockCollector); err != nil {
 					return err
 				}
 				obj.Posted = false
@@ -724,7 +726,7 @@ func (s *Service) Save(ctx context.Context, req SaveRequest) (SaveResult, error)
 		// Последний шаг операции: всё записано, транзакция ещё открыта. Версия
 		// читается после него — обработчик вправе записать этот же объект ещё
 		// раз, и наружу должна уйти версия, оставшаяся в базе.
-		if err := s.runAfterWriteHook(txCtx, req.Entity, req.ID, obj, &msgs, lockCollector); err != nil {
+		if err := s.runAfterWriteHook(txCtx, req.Entity, req.ID, &msgs, lockCollector, obj, unposted); err != nil {
 			return err
 		}
 		// Read the authoritative token before this transaction/savepoint is
@@ -852,6 +854,9 @@ func postedFlag(v any) bool {
 func (e *hookRunError) Error() string { return e.err.Error() }
 func (e *hookRunError) Unwrap() error { return e.err }
 
+// unpostInTx снимает проведение и исполняет ОбработкаУдаленияПроведения.
+// Возвращает ЭтотОбъект этого обработчика для «ПослеЗаписи»; nil — его нет в
+// модуле.
 func (s *Service) unpostInTx(
 	txCtx context.Context,
 	entity *metadata.Entity,
@@ -859,27 +864,27 @@ func (s *Service) unpostInTx(
 	movements *runtime.MovementsCollector,
 	messages *[]string,
 	lockCollector *runtime.LockCollector,
-) error {
+) (*runtime.Object, error) {
 	if err := s.clearMovements(txCtx, entity.Name, id); err != nil {
-		return err
+		return nil, err
 	}
 	if err := s.Store.SetPosted(txCtx, entity.Name, id, false); err != nil {
-		return err
+		return nil, err
 	}
 	proc := s.Reg.GetProcedure(entity.Name, "OnUnpost")
 	if proc == nil {
-		return nil
+		return nil, nil
 	}
 
 	fields, err := s.Store.GetByID(txCtx, entity.Name, id, entity)
 	if err != nil {
-		return fmt.Errorf("отмена проведения %s: чтение документа: %w", entity.Name, err)
+		return nil, fmt.Errorf("отмена проведения %s: чтение документа: %w", entity.Name, err)
 	}
 	tpRows := make(map[string][]map[string]any, len(entity.TableParts))
 	for _, tp := range entity.TableParts {
 		rows, err := s.Store.GetTablePartRows(txCtx, entity.Name, tp.Name, id, tp)
 		if err != nil {
-			return fmt.Errorf("отмена проведения %s: чтение ТЧ %s: %w", entity.Name, tp.Name, err)
+			return nil, fmt.Errorf("отмена проведения %s: чтение ТЧ %s: %w", entity.Name, tp.Name, err)
 		}
 		tpRows[tp.Name] = rows
 	}
@@ -925,9 +930,9 @@ func (s *Service) unpostInTx(
 	}
 	runErr := s.runHook(hookCtx, proc, thisVal, vars)
 	if runErr = interpreter.FinishTxExecution(txState, runErr); runErr != nil {
-		return &hookRunError{err: runErr}
+		return nil, &hookRunError{err: runErr}
 	}
-	return s.Store.AdvisoryXactLock(txCtx, lockCollector.Keys())
+	return obj, s.Store.AdvisoryXactLock(txCtx, lockCollector.Keys())
 }
 
 // DeleteResult — результат Service.Delete. Как и у Save, отказ прикладного
@@ -1051,7 +1056,7 @@ func (s *Service) deleteInTx(
 		// тогда откатывается и удаление. Иначе удаление обходило бы проверки,
 		// которые конфигурация ставит на отмену проведения.
 		if obj != nil && postedFlag(obj.Fields["posted"]) {
-			if err := s.unpostInTx(txCtx, entity, id, runtime.NewMovementsCollector(entity.Name, id), messages, lockCollector); err != nil {
+			if _, err := s.unpostInTx(txCtx, entity, id, runtime.NewMovementsCollector(entity.Name, id), messages, lockCollector); err != nil {
 				return err
 			}
 		} else if err := s.clearMovements(txCtx, entity.Name, id); err != nil {
@@ -1209,17 +1214,20 @@ func (s *Service) storedHookObject(txCtx context.Context, entity *metadata.Entit
 // both the posted flag and the removed movements. «ПослеЗаписи» завершает
 // операцию в той же транзакции.
 func (s *Service) Unpost(ctx context.Context, entity *metadata.Entity, id uuid.UUID) (SaveResult, error) {
-	return s.unpost(ctx, entity, id, true)
+	result, _, err := s.unpost(ctx, entity, id, true)
+	return result, err
 }
 
 // UnpostForDeletionMark снимает проведение как часть пометки на удаление. Это
 // одна операция, поэтому «ПослеЗаписи» здесь не вызывается: пометка выполнит
-// его сама, когда запишет и снятое проведение, и саму пометку.
-func (s *Service) UnpostForDeletionMark(ctx context.Context, entity *metadata.Entity, id uuid.UUID) (SaveResult, error) {
+// его сама, когда запишет и снятое проведение, и саму пометку. Второй результат —
+// ЭтотОбъект обработчика ОбработкаУдаленияПроведения (nil — его нет в модуле):
+// пометка передаёт его в AfterWrite.
+func (s *Service) UnpostForDeletionMark(ctx context.Context, entity *metadata.Entity, id uuid.UUID) (SaveResult, *runtime.Object, error) {
 	return s.unpost(ctx, entity, id, false)
 }
 
-func (s *Service) unpost(ctx context.Context, entity *metadata.Entity, id uuid.UUID, afterWrite bool) (SaveResult, error) {
+func (s *Service) unpost(ctx context.Context, entity *metadata.Entity, id uuid.UUID, afterWrite bool) (SaveResult, *runtime.Object, error) {
 	result := SaveResult{
 		ID:        id,
 		Movements: runtime.NewMovementsCollector(entity.Name, id),
@@ -1227,12 +1235,14 @@ func (s *Service) unpost(ctx context.Context, entity *metadata.Entity, id uuid.U
 	lockCollector := runtime.NewLockCollectorIn(ctx)
 	defer lockCollector.ReleaseAll()
 
+	var unposted *runtime.Object
 	err := s.Store.WithTxScope(ctx, func(txCtx context.Context) error {
-		if err := s.unpostInTx(txCtx, entity, id, result.Movements, &result.DSLMessages, lockCollector); err != nil {
+		var err error
+		if unposted, err = s.unpostInTx(txCtx, entity, id, result.Movements, &result.DSLMessages, lockCollector); err != nil {
 			return err
 		}
 		if afterWrite {
-			if err := s.runAfterWriteHook(txCtx, entity, id, nil, &result.DSLMessages, lockCollector); err != nil {
+			if err := s.runAfterWriteHook(txCtx, entity, id, &result.DSLMessages, lockCollector, unposted); err != nil {
 				return err
 			}
 		}
@@ -1247,12 +1257,12 @@ func (s *Service) unpost(ctx context.Context, entity *metadata.Entity, id uuid.U
 		var hookErr *hookRunError
 		if errors.As(err, &hookErr) {
 			result.DSLError = interpreter.FormatUserError(hookErr.err)
-			return result, nil
+			return result, nil, nil
 		}
-		return SaveResult{}, err
+		return SaveResult{}, nil, err
 	}
 	NotifySaveObserver(ctx, entity, result)
-	return result, nil
+	return result, unposted, nil
 }
 
 // FillRequest — входной DTO для Service.Fill (ввод на основании).

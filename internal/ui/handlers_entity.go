@@ -2133,6 +2133,7 @@ func (s *Server) markForDeletion(ctx context.Context, entity *metadata.Entity, i
 	defer lockCollector.ReleaseAll()
 	return s.store.WithTxScope(ctx, func(txCtx context.Context) error {
 		txCtx = runtime.ContextWithLockCollector(txCtx, lockCollector)
+		var unposted *runtime.Object
 		if mark && entity.Posting {
 			// Строка регистратора берётся ДО чтения posted и до clearMovements:
 			// порядок «строка регистратора → локи итогов» здесь тот же, что у
@@ -2152,10 +2153,11 @@ func (s *Server) markForDeletion(ctx context.Context, entity *metadata.Entity, i
 				// Пометка проведённого документа снимает проведение так же, как
 				// «Отменить проведение», — с ОбработкаУдаленияПроведения, как в 1С.
 				// Отказ обработчика отменяет и пометку.
-				res, err := s.entityService().UnpostForDeletionMark(txCtx, entity, id)
+				res, hookObject, err := s.entityService().UnpostForDeletionMark(txCtx, entity, id)
 				if err != nil {
 					return err
 				}
+				unposted = hookObject
 				if res.DSLError != "" {
 					return &markRefusedError{message: res.DSLError}
 				}
@@ -2169,7 +2171,7 @@ func (s *Server) markForDeletion(ctx context.Context, entity *metadata.Entity, i
 		if err := exchange.RegisterOnSave(txCtx, s.store, s.reg.ExchangePlans(), entity, id, mark); err != nil {
 			return err
 		}
-		after, err := s.entityService().AfterWrite(txCtx, entity, id, nil)
+		after, err := s.entityService().AfterWrite(txCtx, entity, id, unposted)
 		if err != nil {
 			return err
 		}
