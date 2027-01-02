@@ -42,6 +42,7 @@ permissions:
     ВаловаяПрибыль: [read]
   inforegs:
     ЦеныНоменклатуры: [read, write]
+    КОД_Изменения: [read, write]
   reports:
     РеализацииЗаПериод: [run]
     ОстаткиТоваров: [run]

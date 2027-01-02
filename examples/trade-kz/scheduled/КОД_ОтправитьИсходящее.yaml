@@ -1,0 +1,7 @@
+name: КОД_ОтправитьИсходящее
+title: Отправить исходящее сообщение
+schedule: "@every 24h"
+processor: КОД_ОтправитьИсходящее
+enabled: false
+on_error: continue
+timeout: 120

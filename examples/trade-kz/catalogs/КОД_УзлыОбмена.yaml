@@ -1,0 +1,23 @@
+name: КОД_УзлыОбмена
+title: Узлы обмена
+# Внешняя система, с которой идёт обмен. Ядро знает только адрес, токен и имя
+# адаптера; всё остальное хранит сам адаптер (например, Каспи_Настройки).
+fields:
+  - name: Код
+    type: string
+  - name: Наименование
+    type: string
+  - name: Адаптер
+    type: string
+  - name: Хост
+    type: string
+  - name: Порт
+    type: number
+  - name: Защищённое
+    title: HTTPS
+    type: bool
+  # Значение готовит администратор: onebase secret encrypt --stdin (enc:…).
+  - name: Токен
+    type: string
+  - name: Активный
+    type: bool

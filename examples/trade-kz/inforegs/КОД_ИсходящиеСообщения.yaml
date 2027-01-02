@@ -1,0 +1,32 @@
+name: КОД_ИсходящиеСообщения
+title: Исходящие сообщения
+dimensions:
+  - name: Идентификатор
+    type: string
+resources:
+  - name: Узел
+    type: string
+  - name: ТипСообщения
+    type: string
+  - name: КлючОбъекта
+    type: string
+  - name: Метод
+    type: string
+  - name: Путь
+    type: string
+  - name: Тело
+    type: string
+  - name: Состояние
+    type: enum:КОД_СостояниеСообщения
+  - name: Попыток
+    type: number
+  - name: КодОтвета
+    type: number
+  - name: СледующаяПопытка
+    type: date
+  - name: ТекстОшибки
+    type: string
+  - name: Создано
+    type: date
+  - name: Обработано
+    type: date

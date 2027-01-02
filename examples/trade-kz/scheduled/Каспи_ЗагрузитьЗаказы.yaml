@@ -1,0 +1,7 @@
+name: Каспи_ЗагрузитьЗаказы
+title: Загрузить заказы Kaspi
+schedule: "@every 5m"
+processor: Каспи_ЗагрузитьЗаказы
+enabled: false
+on_error: continue
+timeout: 120

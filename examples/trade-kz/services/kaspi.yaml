@@ -1,0 +1,10 @@
+name: Kaspi
+title: Прайс-лист для Kaspi
+# Ссылку https://<сервер>/hs/kaspi/<узел>/<ключ>/price.xml указывают в кабинете
+# продавца. Ключ — секрет в адресе: способ авторизации Kaspi в справке не описан.
+root_url: kaspi
+auth: none
+templates:
+  - template: /{узел}/{ключ}/price.xml
+    methods:
+      GET: Прайс
